@@ -1,0 +1,46 @@
+name: 云端定位心跳
+
+# 每 5 分钟请求一次云端 /status，把可能被休眠的容器叫醒。
+# cron 用 UTC，*/5 表示每 5 分钟，与北京时间无关。
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+    - cron: '0 0 1 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 唤醒云端容器
+        run: |
+          echo "=== $(date -u '+%Y-%m-%d %H:%M:%S UTC') 心跳开始 ==="
+          if [ -z "${{ secrets.SHARECODE }}" ]; then
+            echo "::error::未配置 Secret SHARECODE，请在仓库 Settings - Secrets and variables - Actions 中添加"
+            exit 1
+          fi
+          code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 --retry 2 --retry-delay 5 \
+            "https://family-locator-track.app.workbuddy.host/status?sharecode=${{ secrets.SHARECODE }}")
+          echo "HTTP 状态码: $code"
+          if [ "$code" != "200" ]; then
+            echo "::error::心跳失败（HTTP $code）。若持续出现，检查 SHARECODE 是否正确或云端是否可用"
+            exit 1
+          fi
+          echo "=== 心跳成功 ==="
+
+  keepalive:
+    runs-on: ubuntu-latest
+    # GitHub 会在仓库 60 天无提交后停掉定时任务；每月 1 号空提交一次保持活跃。
+    # 只在每月 1 号的整点心跳那轮执行，其余时间跳过。
+    if: github.event.schedule == '0 0 1 * *'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: 空提交保活
+        run: |
+          git config user.name "heartbeat-bot"
+          git config user.email "heartbeat-bot@users.noreply.github.com"
+          git commit --allow-empty -m "chore: keep scheduled workflows alive"
+          git push
